@@ -11,7 +11,7 @@ Env vars:
 import os, sys, time, json, glob
 import urllib.request, urllib.parse, urllib.error
 
-GRAPH = "https://graph.facebook.com/v21.0"
+GRAPH = "https://graph.facebook.com/v26.0"
 
 
 class GraphAPIError(RuntimeError):

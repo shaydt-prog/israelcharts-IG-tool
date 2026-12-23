@@ -4,6 +4,18 @@ on:
   schedule:
     - cron: "30 4 * * *"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: What to run
+        type: choice
+        default: all
+        options:
+          - all         # carousel, plus the Reel if a song is available
+          - reel-only   # just the Reel, e.g. after a failed one
+          - reel-check  # test the Reel without publishing anything
+          - reel-songs  # list which of the coming week's #1s Instagram offers
+      date:
+        description: Date to test, as MM-DD (reel-check only, default today)
 
 permissions:
   contents: write
@@ -11,6 +23,8 @@ permissions:
 jobs:
   post:
     runs-on: ubuntu-latest
+    env:
+      TEST_DATE: ${{ inputs.mode == 'reel-check' && inputs.date || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -19,12 +33,16 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install pillow
+        run: |
+          pip install pillow
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
       - name: Generate today's carousel
-        run: python generate_carousel.py
+        run: python generate_carousel.py $TEST_DATE
 
+      # Scheduled runs have no inputs, so they always take the full path.
       - name: Commit slides to repo
+        if: ${{ !startsWith(inputs.mode, 'reel') }}
         run: |
           git config user.name "ig-bot"
           git config user.email "bot@israelcharts.com"
@@ -37,8 +55,27 @@ jobs:
           done
 
       - name: Post carousel to Instagram
+        if: ${{ !startsWith(inputs.mode, 'reel') }}
         env:
           IG_USER_ID:      ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           IMAGE_BASE_URL: https://raw.githubusercontent.com/${{ github.repository }}/main/output
         run: python post_carousel.py
+
+      # After the carousel, so a problem with the Reel can never hold it back.
+      # Posts nothing on days when Instagram offers none of the listed songs.
+      - name: Post Reel to Instagram
+        env:
+          IG_USER_ID:      ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          GH_TOKEN:        ${{ github.token }}
+        run: python post_reel.py ${{ inputs.mode == 'reel-check' && '--check $TEST_DATE' || inputs.mode == 'reel-songs' && '--songs' || '' }}
+
+      # The video has no sound: Instagram adds the music when it is published.
+      - name: Save the test video
+        if: ${{ inputs.mode == 'reel-check' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: reel
+          path: output/reel.mp4
+          retention-days: 14

@@ -25,7 +25,7 @@ Auto-generates and posts a daily **"On This Day in Israeli Chart History"** imag
    - Then query: `{page-id}?fields=instagram_business_account` → copy the `instagram_business_account.id`. That's `IG_USER_ID`.
 5. Make the token **long-lived** (60 days):
    ```
-   https://graph.facebook.com/v21.0/oauth/access_token?grant_type=fb_exchange_token&client_id={app-id}&client_secret={app-secret}&fb_exchange_token={short-token}
+   https://graph.facebook.com/v26.0/oauth/access_token?grant_type=fb_exchange_token&client_id={app-id}&client_secret={app-secret}&fb_exchange_token={short-token}
    ```
    Copy the returned token. That's `IG_ACCESS_TOKEN`.
    > Tokens expire after 60 days. Refresh with the same URL, or add the refresh call as another Action.
@@ -57,19 +57,31 @@ open output/post.jpg
 ## 🎠 Carousel Mode (v2)
 
 `generate_carousel.py` + `post_carousel.py` create a **multi-slide carousel**:
-- **Slide 1:** "Guess what was #1 in Israel on [date]?" teaser with vinyl graphic
-- **Slides 2–6:** up to 5 facts, each with **real album artwork** fetched automatically from the iTunes Search API (free, no key, high-res 600×600), shown on a blurred art background
+- **Slide 1:** "Guess what was #1 in Israel on [date]?" teaser listing the years to guess
+- **Slides 2–6:** up to 5 facts, each with **real album artwork** fetched automatically from the iTunes Search API (free, no key, high-res 600×600), beside the year, how long ago it was, and how many songs charted
+
+The look matches the banner on israelcharts.com: colors and layout are at the top of `generate_carousel.py`, and the fonts (Space Grotesk, Inter, and Rubik for Hebrew titles) are in `fonts/`.
 
 Test locally:
 ```bash
 python generate_carousel.py 12-25
 ```
 
-### ⚠️ About adding music to posts
-The Instagram **Graph API does not support adding music** to feed posts or carousels — music stickers are only available when posting manually through the IG app. This is a Meta platform limitation, not a missing feature in this tool. Options:
+## 🎬 Reel with music
 
-1. **Fully automatic, no music** (current setup) — zero effort
-2. **Semi-auto**: let the bot generate the slides + caption, get them from the repo, and post manually via the IG app in ~2 min — then you can add trending audio, which also boosts reach
-3. **Reels with baked-in audio** is technically possible via API but embedding commercial music in the video file itself risks copyright strikes (IG's music licensing only covers audio added through the app)
+Instagram's API can't add music to carousels, but since June 2026 it can add it to **Reels** ([Audio API](https://developers.facebook.com/documentation/instagram-platform/content-publishing/audio-api)). After the carousel, the daily run looks for the day's #1s in the music Instagram offers to apps:
+- **If one of them is there,** it posts a ~20 second animated Reel of the day's songs with that song as the music.
+- **If none is there,** it posts no Reel. This is most days: 1 of 27 songs was available when checked in December 2026.
 
-**Recommendation:** run auto-posting daily, and once a week do one manual post with trending audio for the algorithm boost.
+`generate_reel.py` draws the video with the fonts, colors and cards of `generate_carousel.py` (needs `ffmpeg`). `post_reel.py` finds the song and publishes. While Instagram fetches the video, it sits in a temporary release of this repository, which is removed right after.
+
+Preview the video locally, without music:
+```bash
+python generate_reel.py 12-25
+```
+
+**Running it by hand:** Actions → Daily Instagram Carousel → Run workflow, then pick a mode:
+- `all` — same as the daily run
+- `reel-only` — just the Reel, for example after a failed one
+- `reel-check` — tests the Reel with Instagram without publishing anything, for today or any other date. The silent video is attached to the run.
+- `reel-songs` — lists which of the coming week's #1s Instagram offers
