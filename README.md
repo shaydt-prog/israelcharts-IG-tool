@@ -57,8 +57,10 @@ open output/post.jpg
 ## 🎠 Carousel Mode (v2)
 
 `generate_carousel.py` + `post_carousel.py` create a **multi-slide carousel**:
-- **Slide 1:** "Guess what was #1 in Israel on [date]?" teaser with vinyl graphic
-- **Slides 2–6:** up to 5 facts, each with **real album artwork** fetched automatically from the iTunes Search API (free, no key, high-res 600×600), shown on a blurred art background
+- **Slide 1:** "Guess what was #1 in Israel on [date]?" teaser listing the years to guess
+- **Slides 2–6:** up to 5 facts, each with **real album artwork** fetched automatically from the iTunes Search API (free, no key, high-res 600×600), beside the year, how long ago it was, and how many songs charted
+
+The look matches the banner on israelcharts.com: colors and layout are at the top of `generate_carousel.py`, and the fonts (Space Grotesk, Inter, and Rubik for Hebrew titles) are in `fonts/`.
 
 Test locally:
 ```bash
