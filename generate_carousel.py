@@ -10,44 +10,112 @@ Outputs: output/slide_1.jpg ... slide_N.jpg + caption.txt
 import json, os, sys, io, re
 import urllib.request, urllib.parse
 from datetime import datetime, timedelta
+from functools import lru_cache
 from zoneinfo import ZoneInfo
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 
 W, H = 1080, 1350
-NAVY, NAVY2 = (13, 20, 40), (23, 33, 60)
-RED, GOLD, WHITE, GREY, BLUE = (204,0,0), (255,184,0), (255,255,255), (150,160,180), (120,190,255)
-SITE, HANDLE = "israelcharts.com", "@israelmusiccharts"
+SCALE = 2  # draw at double size, then shrink, so tilted cards get smooth edges
+HANDLE = "@israelmusiccharts"
+SITE = "israelcharts.com"
 
-FONT_DIR = "/usr/share/fonts/truetype/dejavu"
-def font(size, bold=False):
-    return ImageFont.truetype(os.path.join(FONT_DIR,
-        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"), size)
+# Same palette and fonts as israelcharts.com
+INK, BLUE, WHITE, SOFT = "#0F1B3D", "#2F6BFF", "#FFFFFF", "#C9D2EA"
+YELLOW, PINK, GREEN, SKY, RED = "#FFD23F", "#FF9CCB", "#BDF27A", "#CFE0FF", "#D4202C"
 
-def fit(d, text, max_w, size, bold=True, min_size=26):
-    while size > min_size:
-        f = font(size, bold)
-        if d.textlength(text, font=f) <= max_w: return f
-        size -= 2
-    return font(min_size, bold)
+FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+HEBREW = re.compile(r"[\u0590-\u05FF]")
 
-def wrap_text(d, text, f, max_w):
-    words, lines, cur = text.split(), [], ""
-    for w_ in words:
-        t = (cur + " " + w_).strip()
-        if d.textlength(t, font=f) <= max_w: cur = t
-        else: lines.append(cur); cur = w_
-    if cur: lines.append(cur)
-    return lines
+LEFT = 92            # left edge of the text column
+COLUMN = 880         # width of the text column
+LAST_BASELINE = 1227 # baseline of the bottom line on every slide
 
-def gradient_bg(img):
+@lru_cache(maxsize=None)
+def font(size, heading=False, hebrew=False, bold=True):
+    """Space Grotesk for headings, Inter for the rest, Rubik for Hebrew."""
+    if hebrew:
+        name, axes = "Rubik.ttf", [700 if heading else 600]
+    elif heading:
+        name, axes = "SpaceGrotesk.ttf", [700]
+    else:
+        name, axes = "Inter.ttf", [min(max(size, 14), 32), 600 if bold else 400]
+    f = ImageFont.truetype(os.path.join(FONT_DIR, name), size * SCALE,
+                           layout_engine=ImageFont.Layout.BASIC)
+    f.set_variation_by_axes(axes)
+    return f
+
+def tracking(size, heading):
+    """Extra space between letters, in final pixels. Headings are set tighter."""
+    return -0.02 * size if heading else 0
+
+def text_width(text, size, heading=False, bold=True):
+    f = font(size, heading, bool(HEBREW.search(text)), bold)
+    return f.getlength(text) / SCALE + tracking(size, heading) * len(text)
+
+def draw_text(d, x, y, text, size, fill, heading=False, bold=True, right=False):
+    """Draw one line with its baseline at y, starting (or ending) at x."""
+    f = font(size, heading, bool(HEBREW.search(text)), bold)
+    if right:
+        x -= text_width(text, size, heading, bold)
+    # The basic layout engine draws left to right. The archive's Hebrew names
+    # hold no Latin letters or digits, so reversing them gives the right order.
+    if HEBREW.search(text):
+        text = text[::-1]
+    for i, ch in enumerate(text):
+        # Measure the pair, so kerning with the previous letter is kept.
+        before = f.getlength(text[:i + 1]) - f.getlength(ch)
+        d.text((x * SCALE + before + i * tracking(size, heading) * SCALE, y * SCALE),
+               ch, font=f, fill=fill, anchor="ls")
+
+def wrap_text(text, size, max_w, heading=False):
+    lines, cur = [], ""
+    for word in text.split():
+        trial = f"{cur} {word}".strip()
+        if cur and text_width(trial, size, heading) > max_w:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = trial
+    return lines + [cur] if cur else lines
+
+def fit_lines(text, max_w, max_lines, sizes, max_h=None, heading=False):
+    """Largest size at which the text fits, with the lines it wraps into."""
+    for size in sizes:
+        lines = wrap_text(text, size, max_w, heading)
+        if (len(lines) <= max_lines
+                and all(text_width(line, size, heading) <= max_w for line in lines)
+                and (max_h is None or len(lines) * size <= max_h)):
+            break
+    return size, lines
+
+def make_card(w, h, radius, color, paint, pad=20):
+    """A rounded card on a transparent margin. `paint` draws its contents,
+    measured from the card's own top left corner."""
+    layer = Image.new("RGBA", ((w + 2 * pad) * SCALE, (h + 2 * pad) * SCALE),
+                      ImageColor.getrgb(color) + (0,))
+    d = ImageDraw.Draw(layer)
+    d.rounded_rectangle([pad * SCALE, pad * SCALE, (pad + w) * SCALE, (pad + h) * SCALE],
+                        radius=radius * SCALE, fill=color)
+    paint(d, pad, pad)
+    return layer
+
+def paste_card(img, x, y, w, h, radius, color, angle, paint, pad=20):
+    """Paste a tilted rounded card."""
+    layer = make_card(w, h, radius, color, paint, pad).rotate(-angle, Image.Resampling.BICUBIC)
+    img.paste(layer, ((x - pad) * SCALE, (y - pad) * SCALE), layer)
+
+def billboard():
+    """The website's homepage banner: a navy card on blue, with the logo."""
+    img = Image.new("RGB", (W * SCALE, H * SCALE), BLUE)
     d = ImageDraw.Draw(img)
-    for y in range(H):
-        b = y / H
-        d.line([(0,y),(W,y)], fill=(
-            int(NAVY[0]+(NAVY2[0]-NAVY[0])*b),
-            int(NAVY[1]+(NAVY2[1]-NAVY[1])*b),
-            int(NAVY[2]+(NAVY2[2]-NAVY[2])*b)))
-    return d
+    d.rounded_rectangle([36 * SCALE, 36 * SCALE, (W - 52) * SCALE, (H - 52) * SCALE],
+                        radius=56 * SCALE, fill=INK)
+    draw_text(d, LEFT, 139, "Israeli", 44, WHITE, heading=True)
+    draw_text(d, LEFT + text_width("Israeli ", 44, True), 139, "Charts", 44, YELLOW, heading=True)
+    return img, d
+
+def finish(img):
+    return img.resize((W, H), Image.Resampling.LANCZOS)
 
 # ── Album art fetch (iTunes API, no key needed) ─────────────
 def clean_title(t):
@@ -70,113 +138,108 @@ def get_artwork(artist, title):
     return None
 
 # ── Slide 1: Teaser ─────────────────────────────────────────
-def make_teaser(md_label, n_facts, first_year, last_year, swipe=True):
-    img = Image.new("RGB", (W, H), NAVY)
-    d = gradient_bg(img)
-    d.rectangle([0,0,W,14], fill=RED)
+NUMBER_WORDS = {2: "both", 3: "all three", 4: "all four", 5: "all five"}
 
-    # Big vinyl record graphic
-    cx, cy, r = W//2, 430, 240
-    for ring in range(r, 60, -18):
-        shade = 18 + (r-ring)//6
-        d.ellipse([cx-ring, cy-ring, cx+ring, cy+ring], outline=(shade,shade+6,shade+18), width=5)
-    d.ellipse([cx-70, cy-70, cx+70, cy+70], fill=RED)
-    d.ellipse([cx-12, cy-12, cx+12, cy+12], fill=NAVY)
-    d.text((cx, cy-100+35), "#1", font=font(58, True), fill=WHITE, anchor="mm")
+def make_teaser(md_label, years):
+    img, d = billboard()
+    draw_text(d, W - 108, 135, HANDLE, 32, WHITE, right=True)
 
-    d.text((W//2, 105), "🎵 POP QUIZ", font=font(40, True), fill=GOLD, anchor="mm")
+    # Short dates fit on one line, in larger type. Long ones ("December 23")
+    # drop the day to a fourth line. Both fill the same height.
+    date = [f"on {md_label}?"]
+    size = 168
+    if text_width(date[0], size, True) > COLUMN:
+        month, day = md_label.split()
+        date = [f"on {month}", f"{day}?"]
+        size = 138
+        while text_width(date[0], size, True) > COLUMN:
+            size -= 2
+    headline = ["What was", "#1 in Israel"] + date
+    step = 552 // len(headline)
+    for i, line in enumerate(headline):
+        draw_text(d, LEFT, 205 + round(0.846 * size) + i * step, line, size,
+                  YELLOW if i == 1 else WHITE, heading=True)
 
-    y = 740
-    d.text((W//2, y), "GUESS WHAT WAS", font=font(58, True), fill=WHITE, anchor="mm")
-    d.text((W//2, y+80), "#1 IN ISRAEL", font=font(84, True), fill=RED, anchor="mm")
-    d.text((W//2, y+175), f"ON {md_label.upper()}?", font=font(58, True), fill=WHITE, anchor="mm")
+    colors = [YELLOW, PINK, GREEN, SKY, YELLOW]
+    angles = [-1.6, 1.2, -1, 1.4, -1.2]
+    for i, year in enumerate(years):
+        def paint(c, x, y, label=str(year)):
+            draw_text(c, x + (276 - text_width(label, 76, True)) / 2, y + 92, label, 76, INK, heading=True)
+        paste_card(img, LEFT + i % 3 * 298, 815 + i // 3 * 155, 276, 132, 24, colors[i], angles[i], paint)
 
-    d.text((W//2, y+290), f"{n_facts} answers from {first_year}–{last_year} inside", font=font(32), fill=GREY, anchor="mm")
-    if swipe:
-        d.text((W//2, y+360), "SWIPE →", font=font(44, True), fill=GOLD, anchor="mm")
-
-    d.rectangle([0, H-90, W, H], fill=RED)
-    d.text((70, H-45), SITE, font=font(34, True), fill=WHITE, anchor="lm")
-    d.text((W-70, H-45), HANDLE, font=font(30), fill=WHITE, anchor="rm")
-    return img
+    guess = f"Guess {NUMBER_WORDS[len(years)]}" if len(years) > 1 else "Can you guess it"
+    # Arrow in the first free spot after the year cards
+    x, y = LEFT + len(years) % 3 * 298 + 36, 1036 if len(years) >= 3 else 881
+    for line in ([(x, y), (x + 122, y)], [(x + 84, y - 37), (x + 122, y), (x + 84, y + 37)]):
+        d.line([(px * SCALE, py * SCALE) for px, py in line], fill=WHITE, width=13 * SCALE, joint="curve")
+        for px, py in line:
+            d.ellipse([(px - 6.5) * SCALE, (py - 6.5) * SCALE, (px + 6.5) * SCALE, (py + 6.5) * SCALE], fill=WHITE)
+    guess += ", then swipe" if len(years) > 1 else "? Swipe"
+    draw_text(d, LEFT, LAST_BASELINE, guess, 40, WHITE)
+    return finish(img)
 
 # ── Fact slide with album art ───────────────────────────────
-def make_fact_slide(fact, md_label, slide_no, total):
-    n1 = fact["n1"]
-    art = get_artwork(n1["a"], n1["t"])
-
-    img = Image.new("RGB", (W, H), NAVY)
-
+def paste_art(img, art, x, y, size):
+    box = (size * SCALE, size * SCALE)
+    mask = Image.new("L", box, 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, box[0] - 1, box[1] - 1], radius=32 * SCALE, fill=255)
     if art:
-        # Blurred art as background
-        bg = art.resize((W, W)).filter(ImageFilter.GaussianBlur(40))
-        bg_full = Image.new("RGB", (W, H), NAVY)
-        bg_full.paste(bg, (0, (H-W)//2))
-        # Dark overlay
-        overlay = Image.new("RGB", (W, H), NAVY)
-        img = Image.blend(bg_full, overlay, 0.72)
-
-    d = ImageDraw.Draw(img)
-    d.rectangle([0,0,W,14], fill=RED)
-
-    # Header
-    header = "THIS WEEK" if fact.get("approx") else "ON THIS DAY"
-    d.text((70, 60), f"{header} · {md_label.upper()}", font=font(30, True), fill=GOLD)
-    d.text((W-70, 60), f"{slide_no}/{total}", font=font(30, True), fill=GREY, anchor="ra")
-
-    # Album art centered
-    art_size = 560
-    ax, ay = (W-art_size)//2, 150
-    if art:
-        art_sq = art.resize((art_size, art_size))
-        # subtle border
-        d.rectangle([ax-6, ay-6, ax+art_size+6, ay+art_size+6], fill=WHITE)
-        img.paste(art_sq, (ax, ay))
-        d = ImageDraw.Draw(img)
+        art = ImageOps.fit(art, box, Image.Resampling.LANCZOS)
     else:
-        # Fallback: vinyl placeholder
-        d.rounded_rectangle([ax, ay, ax+art_size, ay+art_size], radius=20, fill=NAVY2, outline=(60,70,100), width=3)
-        cx, cy = ax+art_size//2, ay+art_size//2
-        for ring in range(220, 40, -22):
-            d.ellipse([cx-ring, cy-ring, cx+ring, cy+ring], outline=(40,48,72), width=4)
-        d.ellipse([cx-55, cy-55, cx+55, cy+55], fill=RED)
+        # No artwork found: a record on a pale blue sleeve. It sits left of
+        # centre because the stat cards cover the sleeve's right edge.
+        art = Image.new("RGB", box, SKY)
+        c = ImageDraw.Draw(art)
+        cx, cy = 275, size // 2
+        for r, color in [(235, INK), (200, "#2A3866"), (197, INK), (165, "#2A3866"), (162, INK),
+                         (130, "#2A3866"), (127, INK), (88, RED), (13, SKY)]:
+            c.ellipse([(cx - r) * SCALE, (cy - r) * SCALE, (cx + r) * SCALE, (cy + r) * SCALE], fill=color)
+    img.paste(art, (x * SCALE, y * SCALE), mask)
 
-    y = ay + art_size + 55
+def make_fact_slide(fact, slide_no, total):
+    n1 = fact["n1"]
+    img, d = billboard()
 
-    # Year badge + "#1 IN ISRAEL"
-    d.rounded_rectangle([W//2-210, y, W//2-30, y+64], radius=14, fill=RED)
-    d.text((W//2-120, y+32), str(fact["year"]), font=font(42, True), fill=WHITE, anchor="mm")
-    d.text((W//2-10, y+32), "WAS #1 IN ISRAEL", font=font(30, True), fill=GOLD, anchor="lm")
+    # Progress dots, right-aligned, with the current slide drawn as a bar
+    x = W - 108 - (total - 1) * 34 - 56
+    for i in range(1, total + 1):
+        w = 56 if i == slide_no else 20
+        d.rounded_rectangle([x * SCALE, 114 * SCALE, (x + w) * SCALE, 134 * SCALE], radius=10 * SCALE,
+                            fill=WHITE if i == slide_no else None, outline=WHITE, width=4 * SCALE)
+        x += w + 14
 
-    y += 105
-    # Song title (wrapped, centered)
-    tf = fit(d, n1["t"], W-160, 54)
-    for line in wrap_text(d, n1["t"], tf, W-160)[:2]:
-        d.text((W//2, y), line, font=tf, fill=WHITE, anchor="mm")
-        y += tf.size + 12
+    paste_art(img, get_artwork(n1["a"], n1["t"]), LEFT, 200, 590)
 
-    # Artist
-    af = fit(d, n1["a"], W-160, 38, bold=False)
-    d.text((W//2, y+8), n1["a"], font=af, fill=BLUE, anchor="mm")
-    y += af.size + 40
+    when = "Years ago this week" if fact.get("approx") else "Years ago today"
+    stats = [(YELLOW, fact["year"], "Year", -1.6),
+             (PINK, fact["ago"], when, 1.3),
+             (GREEN, fact["total"], "Songs on the chart", -1.3)]
+    for i, (color, number, label, angle) in enumerate(stats):
+        def paint(c, x, y, number=str(number), label=label):
+            draw_text(c, x + 30, y + 91, number, 84, INK, heading=True)
+            draw_text(c, x + 30, y + 136, label, 28, INK)
+        paste_card(img, 640, 222 + i * 186, 350, 164, 26, color, angle, paint)
 
-    # Fact line
-    fact_txt = f"{fact['ago']} years ago " + ("this week" if fact.get("approx") else "today")
-    hne = fact.get("hne")
-    d.text((W//2, y), fact_txt, font=font(28), fill=GREY, anchor="mm")
-    if hne and y < H-190:
-        y += 44
-        new_txt = f"🆕 New that week: \"{hne['t'][:34]}\" — {hne['a'][:26]} (#{hne['pos']})"
-        nf = fit(d, new_txt, W-140, 26, bold=False, min_size=20)
-        d.text((W//2, y), new_txt, font=nf, fill=(180,190,210), anchor="mm")
+    # Song title: up to 3 lines within a fixed height, so the artist always fits
+    y = 850
+    artist_size, artist_lines = fit_lines(n1["a"], COLUMN, 1, range(50, 38, -2))
+    if len(artist_lines) > 1:
+        artist_size, artist_lines = fit_lines(n1["a"], COLUMN, 2, range(38, 26, -2))
+    size, lines = fit_lines(n1["t"], COLUMN, 3, range(116, 40, -2),
+                            max_h=235 if len(artist_lines) == 1 else 205, heading=True)
+    for line in lines:
+        draw_text(d, LEFT, y + round(0.846 * size), line, size, YELLOW, heading=True)
+        y += size
 
-    d.rectangle([0, H-90, W, H], fill=RED)
-    d.text((70, H-45), SITE, font=font(34, True), fill=WHITE, anchor="lm")
-    d.text((W-70, H-45), HANDLE, font=font(30), fill=WHITE, anchor="rm")
-    return img
+    for i, line in enumerate(artist_lines):
+        draw_text(d, LEFT, y + 20 + round(artist_size * (1.014 + 1.2 * i)), line, artist_size, WHITE)
+
+    draw_text(d, LEFT, LAST_BASELINE, "#1 on the Israeli chart", 34, SOFT, bold=False)
+    return finish(img)
 
 # ── Main ────────────────────────────────────────────────────
-def generate(md=None):
+def pick_facts(md=None):
+    """The day's #1s, at most 5 and newest first, with the date's label."""
     tz = ZoneInfo("Asia/Jerusalem")
     now = datetime.now(tz)
     if md is None: md = now.strftime("%m-%d")
@@ -211,9 +274,14 @@ def generate(md=None):
     if not facts:
         sys.exit(f"No chart data for {md} or the surrounding week — nothing to post.")
     try:
-        md_label = datetime.strptime(md, "%m-%d").strftime("%B %-d")
+        md_label = datetime.strptime(f"2000-{md}", "%Y-%m-%d").strftime("%B %-d")
     except ValueError:
-        md_label = datetime.strptime(md, "%m-%d").strftime("%B %d").replace(" 0", " ")
+        md_label = datetime.strptime(f"2000-{md}", "%Y-%m-%d").strftime("%B %d").replace(" 0", " ")
+
+    return facts, md_label
+
+def generate(md=None):
+    facts, md_label = pick_facts(md)
 
     outdir = os.path.join(os.path.dirname(__file__), "output")
     os.makedirs(outdir, exist_ok=True)
@@ -225,18 +293,15 @@ def generate(md=None):
 
     # Slide 1: teaser
     years = [f["year"] for f in facts]
-    teaser = make_teaser(md_label, len(facts), min(years), max(years))
+    teaser = make_teaser(md_label, years)
     p = os.path.join(outdir, "slide_1.jpg")
     teaser.save(p, "JPEG", quality=92); paths.append(p)
     print(f"✅ slide_1.jpg (teaser)")
-    # Same teaser without "SWIPE", used as the opening of the Reel.
-    make_teaser(md_label, len(facts), min(years), max(years), swipe=False).save(
-        os.path.join(outdir, "reel_cover.jpg"), "JPEG", quality=92)
 
     # Slides 2..N: facts with album art
     total = len(facts)
     for i, fact in enumerate(facts):
-        slide = make_fact_slide(fact, md_label, i+1, total)
+        slide = make_fact_slide(fact, i+1, total)
         p = os.path.join(outdir, f"slide_{i+2}.jpg")
         slide.save(p, "JPEG", quality=92); paths.append(p)
         art_status = "with art" 

@@ -1,32 +1,30 @@
 #!/usr/bin/env python3
 """
 IsraeliCharts — Instagram REEL Poster (Graph API)
-Publishes output/reel.mp4 as a Reel, with a track from Instagram's Audio API.
+Posts an animated Reel of the day's #1s, with one of those songs as its music.
+Instagram offers few of the original songs to apps, so on most days there is
+no match and no Reel.
 
-Usage: python post_reel.py [--check | --songs]
-  --check   do everything except publish: finds a track, uploads the video and
-            waits for Instagram to accept it. Unpublished uploads expire by
-            themselves after 24 hours.
+Usage: python post_reel.py [--check [MM-DD] | --songs]
+  --check   do everything except publish: finds a track (any track, if none of
+            the day's songs is offered), uploads the video and waits for
+            Instagram to accept it. Unpublished uploads expire by themselves
+            after 24 hours.
   --songs   only list which of the coming week's #1s Instagram offers
 
 Env vars:
   IG_USER_ID, IG_ACCESS_TOKEN
-  REEL_MUSIC_QUERY — optional search words for the music (default: "retro")
 """
-import json, os, re, subprocess, sys, unicodedata
+import json, os, re, sys, time, unicodedata
 import urllib.error, urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import generate_reel
+from generate_carousel import pick_facts
 from post_carousel import GRAPH, GraphAPIError, api, publish_carousel, wait_finished
 
 OUTDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
-
-
-def video_ms(path):
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                          "-of", "csv=p=0", path], check=True, capture_output=True, text=True)
-    return float(out.stdout) * 1000
 
 
 def words(text):
@@ -44,15 +42,11 @@ def is_song(track, title, artist):
     return bool(words(title)) and words(theirs) == words(title) and bool(same_artist)
 
 
-def find_song(ig_user, token, title, artist, min_ms, verbose=False):
+def find_song(ig_user, token, title, artist, min_ms):
     for query in (f"{title} {artist}", title):
-        tracks = find_tracks(ig_user, token, query, min_ms)
-        if verbose:
-            print(f"     {query!r}: " + "; ".join(
-                f"{t.get('title')} — {t.get('display_artist')}" for t in tracks[:4]))
-        for t in tracks:
-            if is_song(t, title, artist):
-                return t
+        for track in find_tracks(ig_user, token, query, min_ms):
+            if is_song(track, title, artist):
+                return track
     return None
 
 
@@ -66,27 +60,15 @@ def find_tracks(ig_user, token, query, min_ms):
     return [t for t in tracks if t.get("audio_id") and (t.get("duration_in_ms") or 0) >= min_ms]
 
 
-def listed_songs(caption):
-    """The (title, artist) pairs the caption lists, in order."""
-    return re.findall(r'^🏆 \d{4}: "(.+)" — (.+) \(\d+ years? ago', caption, re.M)
-
-
-def pick_track(ig_user, token, min_ms, day, songs=()):
-    """One of the day's own #1s if Instagram offers it (few are), otherwise a
-    different royalty-free track each day, or trending if that search is empty."""
-    for title, artist in songs:
+def pick_track(ig_user, token, facts, min_ms):
+    """The first of the day's #1s that Instagram offers, or None."""
+    for fact in facts:
+        title, artist = fact["n1"]["t"], fact["n1"]["a"]
         track = find_song(ig_user, token, title, artist, min_ms)
+        print(f"  {'✅' if track else '—'} {title} — {artist}")
         if track:
-            print(f"  🏆 using a song from the post: {title} — {artist}")
             return track
-    print(f"  none of the {len(songs)} listed songs are offered")
-    query = os.environ.get("REEL_MUSIC_QUERY") or "retro"
-    for q in (query, None):
-        tracks = find_tracks(ig_user, token, q, min_ms)
-        print(f"  🎧 {len(tracks)} usable tracks for {q or 'trending'!r}")
-        if tracks:
-            return tracks[day.toordinal() % len(tracks)]
-    sys.exit("❌ Instagram returned no usable music — not posting a silent Reel.")
+    return None
 
 
 def reel_caption(caption):
@@ -112,54 +94,78 @@ def upload(container, token, path):
         raise GraphAPIError(f"Video upload was not accepted: {result}")
 
 
+def upload_reel(ig_user, token, video, caption, track, attempts=3):
+    """Upload the Reel and return its container, ready to publish. Instagram
+    sometimes fails to process a good file, so start over with a new container.
+    Nothing is public yet, so a retry can't cause a duplicate post."""
+    for attempt in range(1, attempts + 1):
+        try:
+            container = api(f"{ig_user}/media", {
+                "media_type": "REELS",
+                "upload_type": "resumable",
+                "caption": caption,
+                "audio_configuration": json.dumps({"audio_id": track["audio_id"], "audio_volume": 100}),
+                "thumb_offset": generate_reel.COVER_MS,
+                "access_token": token,
+            })
+            print(f"  ✅ reel container: {container['id']}")
+            upload(container, token, video)
+            if wait_finished(container["id"], token, tries=100):
+                return container["id"]
+            problem = "Instagram could not process the video"
+        except GraphAPIError as e:
+            if e.code == 4:  # rate limited: retrying only burns more quota
+                raise
+            problem = e
+        print(f"  ⚠️  upload attempt {attempt}/{attempts} failed: {problem}")
+        if attempt < attempts:
+            time.sleep(20 * attempt)
+    sys.exit("❌ Instagram did not accept the Reel — not publishing.")
+
+
 def list_songs(days=7):
     """Report which upcoming #1s could be used as a Reel's music."""
     ig_user, token = os.environ["IG_USER_ID"], os.environ["IG_ACCESS_TOKEN"]
-    with open(os.path.join(os.path.dirname(OUTDIR), "today_facts.json"), encoding="utf-8") as f:
-        facts = json.load(f)
-    today, found, total = datetime.now(ZoneInfo("Asia/Jerusalem")), 0, 0
+    today = datetime.now(ZoneInfo("Asia/Jerusalem"))
     for n in range(days):
-        md = (today + timedelta(days=n)).strftime("%m-%d")
-        for fact in facts.get(md, []):
-            title, artist = fact["n1"]["t"], fact["n1"]["a"]
-            track = find_song(ig_user, token, title, artist, 20000, verbose=True)
-            total, found = total + 1, found + bool(track)
-            print(f"{'✅' if track else '—'} {md} {title} — {artist}")
-    print(f"{found} of {total} songs available")
+        facts, md_label = pick_facts((today + timedelta(days=n)).strftime("%m-%d"))
+        print(md_label)
+        track = pick_track(ig_user, token, facts, generate_reel.length_ms(facts))
+        print("  → Reel" if track else "  → no Reel")
 
 
-def main(check=False):
+def main(check=False, md=None):
     ig_user = os.environ["IG_USER_ID"]
     token   = os.environ["IG_ACCESS_TOKEN"]
-    video   = os.path.join(OUTDIR, "reel.mp4")
-    with open(os.path.join(OUTDIR, "caption.txt"), encoding="utf-8") as f:
-        caption = reel_caption(f.read())
+    facts, _ = pick_facts(md)
+    min_ms = generate_reel.length_ms(facts)
 
-    track = pick_track(ig_user, token, video_ms(video), datetime.now(ZoneInfo("Asia/Jerusalem")),
-                       listed_songs(caption))
+    track = pick_track(ig_user, token, facts, min_ms)
+    if not track and check:
+        print("  none of the day's songs is offered; testing with another track")
+        track = next(iter(find_tracks(ig_user, token, None, min_ms)), None)
+    if not track:
+        print("⏭️  Instagram offers none of the day's songs — no Reel today.")
+        return
     print(f"  🎵 {track.get('title')} — {track.get('display_artist')} ({track['audio_id']})")
 
-    container = api(f"{ig_user}/media", {
-        "media_type": "REELS",
-        "upload_type": "resumable",
-        "caption": caption,
-        "audio_configuration": json.dumps({"audio_id": track["audio_id"], "audio_volume": 100}),
-        "access_token": token,
-    })
-    print(f"  ✅ reel container: {container['id']}")
-    upload(container, token, video)
-    if not wait_finished(container["id"], token, tries=100):
-        sys.exit(f"❌ Reel container {container['id']} never reached FINISHED — not publishing.")
+    video = generate_reel.generate(md)
+    with open(os.path.join(OUTDIR, "caption.txt"), encoding="utf-8") as f:
+        caption = reel_caption(f.read())
+    container = upload_reel(ig_user, token, video, caption, track)
 
     if check:
         print("✅ Check passed: Instagram accepted the video and the music. Nothing was published.")
         return
-    media_id = publish_carousel(ig_user, container["id"], token)
+    media_id = publish_carousel(ig_user, container, token)
     print(f"🎉 Reel published! Media ID: {media_id}")
 
 
 if __name__ == "__main__":
     if "--songs" in sys.argv[1:]:
         list_songs()
+    elif "--check" in sys.argv[1:]:
+        # Only a check can use another date, so a Reel is always about today
+        main(check=True, md=next((a for a in sys.argv[1:] if a[0] != "-"), None))
     else:
-        main(check="--check" in sys.argv[1:])
+        main()
