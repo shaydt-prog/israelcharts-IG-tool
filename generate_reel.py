@@ -20,7 +20,9 @@ W, H, FPS = 1080, 1920, 30
 # Instagram covers the top and bottom of a Reel, and the right edge of its
 # lower half. The slide layout starts TOP lower and its text is kept narrower.
 TOP, COLUMN = 215, 800
-COVER_SECONDS, FACT_SECONDS, SWEEP_SECONDS = 3.4, 3.7, 0.6
+# Keep the total under 20 seconds: since late 2026 Instagram's upload server
+# rejects many longer videos with "Request processing failed".
+COVER_SECONDS, FACT_SECONDS, SWEEP_SECONDS = 3.0, 3.2, 0.6
 ART = 590
 COVER_MS = 2800  # the moment used as the Reel's still image: the finished cover
 ACCENTS = [YELLOW, PINK, GREEN, SKY]

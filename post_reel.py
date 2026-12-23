@@ -94,7 +94,7 @@ def upload(container, token, path):
         raise GraphAPIError(f"Video upload was not accepted: {result}")
 
 
-def upload_reel(ig_user, token, video, caption, track, attempts=3):
+def upload_reel(ig_user, token, video, caption, track, attempts=5):
     """Upload the Reel and return its container, ready to publish. Instagram
     sometimes fails to process a good file, so start over with a new container.
     Nothing is public yet, so a retry can't cause a duplicate post."""
@@ -119,7 +119,7 @@ def upload_reel(ig_user, token, video, caption, track, attempts=3):
             problem = e
         print(f"  ⚠️  upload attempt {attempt}/{attempts} failed: {problem}")
         if attempt < attempts:
-            time.sleep(20 * attempt)
+            time.sleep(15 * attempt)
     sys.exit("❌ Instagram did not accept the Reel — not publishing.")
 
 
