@@ -13,6 +13,7 @@ on:
           - all         # carousel + Reel, same as the daily run
           - reel-only   # just the Reel, e.g. after a failed one
           - reel-check  # test the Reel without publishing anything
+          - reel-songs  # list which of the coming week's #1s Instagram offers
 
 permissions:
   contents: write
@@ -65,4 +66,4 @@ jobs:
         env:
           IG_USER_ID:      ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-        run: python post_reel.py ${{ inputs.mode == 'reel-check' && '--check' || '' }}
+        run: python post_reel.py ${{ inputs.mode == 'reel-check' && '--check' || inputs.mode == 'reel-songs' && '--songs' || '' }}

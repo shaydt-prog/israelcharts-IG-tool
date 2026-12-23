@@ -3,18 +3,19 @@
 IsraeliCharts — Instagram REEL Poster (Graph API)
 Publishes output/reel.mp4 as a Reel, with a track from Instagram's Audio API.
 
-Usage: python post_reel.py [--check]
+Usage: python post_reel.py [--check | --songs]
   --check   do everything except publish: finds a track, uploads the video and
             waits for Instagram to accept it. Unpublished uploads expire by
             themselves after 24 hours.
+  --songs   only list which of the coming week's #1s Instagram offers
 
 Env vars:
   IG_USER_ID, IG_ACCESS_TOKEN
   REEL_MUSIC_QUERY — optional search words for the music (default: "retro")
 """
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys, unicodedata
 import urllib.error, urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from post_carousel import GRAPH, GraphAPIError, api, publish_carousel, wait_finished
@@ -26,6 +27,33 @@ def video_ms(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                           "-of", "csv=p=0", path], check=True, capture_output=True, text=True)
     return float(out.stdout) * 1000
+
+
+def words(text):
+    """Comparable words: no accents, punctuation, brackets or '(Remastered)'."""
+    text = re.sub(r"[\(\[].*?[\)\]]", " ", text or "")
+    text = "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c))
+    return [w for w in re.sub(r"['’`]", "", text).replace("&", " and ").split() for w in re.findall(r"\w+", w)]
+
+
+def is_song(track, title, artist):
+    """Same title by the same artist, so covers and karaoke versions don't count."""
+    skip = {"the", "and", "feat", "ft"}
+    theirs = re.split(r"\s+-\s+", track.get("title") or "")[0]
+    same_artist = (set(words(artist)) - skip) & set(words(track.get("display_artist")))
+    return bool(words(title)) and words(theirs) == words(title) and bool(same_artist)
+
+
+def find_song(ig_user, token, title, artist, min_ms, verbose=False):
+    for query in (f"{title} {artist}", title):
+        tracks = find_tracks(ig_user, token, query, min_ms)
+        if verbose:
+            print(f"     {query!r}: " + "; ".join(
+                f"{t.get('title')} — {t.get('display_artist')}" for t in tracks[:4]))
+        for t in tracks:
+            if is_song(t, title, artist):
+                return t
+    return None
 
 
 def find_tracks(ig_user, token, query, min_ms):
@@ -72,6 +100,22 @@ def upload(container, token, path):
         raise GraphAPIError(f"Video upload was not accepted: {result}")
 
 
+def list_songs(days=7):
+    """Report which upcoming #1s could be used as a Reel's music."""
+    ig_user, token = os.environ["IG_USER_ID"], os.environ["IG_ACCESS_TOKEN"]
+    with open(os.path.join(os.path.dirname(OUTDIR), "today_facts.json"), encoding="utf-8") as f:
+        facts = json.load(f)
+    today, found, total = datetime.now(ZoneInfo("Asia/Jerusalem")), 0, 0
+    for n in range(days):
+        md = (today + timedelta(days=n)).strftime("%m-%d")
+        for fact in facts.get(md, []):
+            title, artist = fact["n1"]["t"], fact["n1"]["a"]
+            track = find_song(ig_user, token, title, artist, 20000, verbose=True)
+            total, found = total + 1, found + bool(track)
+            print(f"{'✅' if track else '—'} {md} {title} — {artist}")
+    print(f"{found} of {total} songs available")
+
+
 def main(check=False):
     ig_user = os.environ["IG_USER_ID"]
     token   = os.environ["IG_ACCESS_TOKEN"]
@@ -102,4 +146,7 @@ def main(check=False):
 
 
 if __name__ == "__main__":
-    main(check="--check" in sys.argv[1:])
+    if "--songs" in sys.argv[1:]:
+        list_songs()
+    else:
+        main(check="--check" in sys.argv[1:])
