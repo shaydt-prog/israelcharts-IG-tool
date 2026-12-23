@@ -66,8 +66,20 @@ def find_tracks(ig_user, token, query, min_ms):
     return [t for t in tracks if t.get("audio_id") and (t.get("duration_in_ms") or 0) >= min_ms]
 
 
-def pick_track(ig_user, token, min_ms, day):
-    """A different track each day, falling back to trending if the search is empty."""
+def listed_songs(caption):
+    """The (title, artist) pairs the caption lists, in order."""
+    return re.findall(r'^🏆 \d{4}: "(.+)" — (.+) \(\d+ years? ago', caption, re.M)
+
+
+def pick_track(ig_user, token, min_ms, day, songs=()):
+    """One of the day's own #1s if Instagram offers it (few are), otherwise a
+    different royalty-free track each day, or trending if that search is empty."""
+    for title, artist in songs:
+        track = find_song(ig_user, token, title, artist, min_ms)
+        if track:
+            print(f"  🏆 using a song from the post: {title} — {artist}")
+            return track
+    print(f"  none of the {len(songs)} listed songs are offered")
     query = os.environ.get("REEL_MUSIC_QUERY") or "retro"
     for q in (query, None):
         tracks = find_tracks(ig_user, token, q, min_ms)
@@ -123,7 +135,8 @@ def main(check=False):
     with open(os.path.join(OUTDIR, "caption.txt"), encoding="utf-8") as f:
         caption = reel_caption(f.read())
 
-    track = pick_track(ig_user, token, video_ms(video), datetime.now(ZoneInfo("Asia/Jerusalem")))
+    track = pick_track(ig_user, token, video_ms(video), datetime.now(ZoneInfo("Asia/Jerusalem")),
+                       listed_songs(caption))
     print(f"  🎵 {track.get('title')} — {track.get('display_artist')} ({track['audio_id']})")
 
     container = api(f"{ig_user}/media", {

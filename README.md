@@ -69,9 +69,9 @@ python generate_carousel.py 12-25
 
 Instagram's API can't add music to carousels, but since June 2026 it can add it to **Reels** ([Audio API](https://developers.facebook.com/documentation/instagram-platform/content-publishing/audio-api)). So after the carousel, the daily run also posts a ~20 second Reel:
 - `generate_reel.py` turns the day's slides into a vertical video (needs `ffmpeg`). It uses whatever slides are in `output/`, so design changes carry over.
-- `post_reel.py` picks a royalty-free track from Instagram's catalogue, a different one each day, and publishes the Reel with it.
+- `post_reel.py` uses one of the day's own #1s if Instagram offers it to apps, and otherwise a royalty-free track, a different one each day.
 
-The original chart songs are not available this way. To use one, post by hand in the Instagram app.
+Instagram offers very few of the original chart songs this way (1 of 27 when checked in December 2026). To use another one, post by hand in the Instagram app.
 
 **Music style:** set `REEL_MUSIC_QUERY` in the workflow's "Post Reel" step (default: `retro`).
 
@@ -79,3 +79,4 @@ The original chart songs are not available this way. To use one, post by hand in
 - `all` — carousel and Reel, same as the daily run
 - `reel-only` — just the Reel, for example after a failed one
 - `reel-check` — tests the Reel with Instagram without publishing anything
+- `reel-songs` — lists which of the coming week's #1s Instagram offers
