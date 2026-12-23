@@ -14,15 +14,17 @@ Usage: python post_reel.py [--check [MM-DD] | --songs]
 
 Env vars:
   IG_USER_ID, IG_ACCESS_TOKEN
+  GH_TOKEN, GITHUB_REPOSITORY — to host the video while Instagram fetches it
 """
-import json, os, re, sys, time, unicodedata
-import urllib.error, urllib.request
+import json, os, re, subprocess, sys, time, unicodedata
+import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import generate_reel
 from generate_carousel import pick_facts
-from post_carousel import GRAPH, GraphAPIError, api, publish_carousel, wait_finished
+from post_carousel import GraphAPIError, api, publish_carousel, wait_finished
 
 OUTDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
 
@@ -75,49 +77,46 @@ def reel_caption(caption):
     return caption.replace("Swipe to find out! 👉", "Watch to find out! 👀")
 
 
-def upload(container, token, path):
-    """Send the file straight to Instagram, so the video needs no public URL."""
-    url = container.get("uri") or \
-        f"https://rupload.facebook.com/ig-api-upload/{GRAPH.rsplit('/', 1)[1]}/{container['id']}"
-    with open(path, "rb") as f:
-        data = f.read()
-    req = urllib.request.Request(url, data=data, method="POST", headers={
-        "Authorization": f"OAuth {token}", "offset": "0", "file_size": str(len(data)),
-        "Content-Type": "application/octet-stream"})
+@contextmanager
+def public_url(video):
+    """Host the video while Instagram fetches it, as a temporary release of this
+    public repository. Sending the file straight to Instagram's upload server
+    needs no hosting, but in December 2026 it refused about half of all uploads."""
+    tag = f"reel-upload-{int(time.time() * 1000)}"
+    subprocess.run(["gh", "release", "create", tag, video, "--prerelease", "--title", tag,
+                    "--notes", "Temporary video for Instagram. Removed automatically."], check=True)
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
-            result = json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        raise GraphAPIError(f"Video upload -> HTTP {e.code}: "
-                            f"{e.read().decode('utf-8', 'replace')}", http_status=e.code) from None
-    if not result.get("success"):
-        raise GraphAPIError(f"Video upload was not accepted: {result}")
+        link = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{os.path.basename(video)}"
+        # Follow GitHub's redirect here, so Instagram gets the file's own address
+        with urllib.request.urlopen(link, timeout=60) as response:
+            yield response.geturl()
+    finally:
+        subprocess.run(["gh", "release", "delete", tag, "--cleanup-tag", "--yes"])
 
 
-def upload_reel(ig_user, token, video, caption, track, attempts=5):
-    """Upload the Reel and return its container, ready to publish. Instagram
-    sometimes fails to process a good file, so start over with a new container.
-    Nothing is public yet, so a retry can't cause a duplicate post."""
+def create_reel(ig_user, token, video, caption, track, attempts=3):
+    """Hand the Reel to Instagram and return its container, ready to publish.
+    Nothing is posted yet, so a retry can't cause a duplicate."""
     for attempt in range(1, attempts + 1):
         try:
-            container = api(f"{ig_user}/media", {
-                "media_type": "REELS",
-                "upload_type": "resumable",
-                "caption": caption,
-                "audio_configuration": json.dumps({"audio_id": track["audio_id"], "audio_volume": 100}),
-                "thumb_offset": generate_reel.COVER_MS,
-                "access_token": token,
-            })
-            print(f"  ✅ reel container: {container['id']}")
-            upload(container, token, video)
-            if wait_finished(container["id"], token, tries=100):
-                return container["id"]
+            with public_url(video) as url:
+                container = api(f"{ig_user}/media", {
+                    "media_type": "REELS",
+                    "video_url": url,
+                    "caption": caption,
+                    "audio_configuration": json.dumps({"audio_id": track["audio_id"], "audio_volume": 100}),
+                    "thumb_offset": generate_reel.COVER_MS,
+                    "access_token": token,
+                })
+                print(f"  ✅ reel container: {container['id']}")
+                if wait_finished(container["id"], token, tries=100):
+                    return container["id"]
             problem = "Instagram could not process the video"
         except GraphAPIError as e:
             if e.code == 4:  # rate limited: retrying only burns more quota
                 raise
             problem = e
-        print(f"  ⚠️  upload attempt {attempt}/{attempts} failed: {problem}")
+        print(f"  ⚠️  attempt {attempt}/{attempts} failed: {problem}")
         if attempt < attempts:
             time.sleep(15 * attempt)
     sys.exit("❌ Instagram did not accept the Reel — not publishing.")
@@ -152,7 +151,7 @@ def main(check=False, md=None):
     video = generate_reel.generate(md)
     with open(os.path.join(OUTDIR, "caption.txt"), encoding="utf-8") as f:
         caption = reel_caption(f.read())
-    container = upload_reel(ig_user, token, video, caption, track)
+    container = create_reel(ig_user, token, video, caption, track)
 
     if check:
         print("✅ Check passed: Instagram accepted the video and the music. Nothing was published.")

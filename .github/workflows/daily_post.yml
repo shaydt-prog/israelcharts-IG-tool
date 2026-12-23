@@ -68,6 +68,7 @@ jobs:
         env:
           IG_USER_ID:      ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          GH_TOKEN:        ${{ github.token }}
         run: python post_reel.py ${{ inputs.mode == 'reel-check' && '--check $TEST_DATE' || inputs.mode == 'reel-songs' && '--songs' || '' }}
 
       # The video has no sound: Instagram adds the music when it is published.

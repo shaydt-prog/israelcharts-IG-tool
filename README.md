@@ -73,7 +73,7 @@ Instagram's API can't add music to carousels, but since June 2026 it can add it 
 - **If one of them is there,** it posts a ~20 second animated Reel of the day's songs with that song as the music.
 - **If none is there,** it posts no Reel. This is most days: 1 of 27 songs was available when checked in December 2026.
 
-`generate_reel.py` draws the video with the fonts, colors and cards of `generate_carousel.py` (needs `ffmpeg`). `post_reel.py` finds the song and publishes.
+`generate_reel.py` draws the video with the fonts, colors and cards of `generate_carousel.py` (needs `ffmpeg`). `post_reel.py` finds the song and publishes. While Instagram fetches the video, it sits in a temporary release of this repository, which is removed right after.
 
 Preview the video locally, without music:
 ```bash
