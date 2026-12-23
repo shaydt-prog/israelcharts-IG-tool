@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: "30 4 * * *"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: What to run
+        type: choice
+        default: all
+        options:
+          - all         # carousel + Reel, same as the daily run
+          - reel-only   # just the Reel, e.g. after a failed one
+          - reel-check  # test the Reel without publishing anything
 
 permissions:
   contents: write
@@ -19,12 +28,16 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install pillow
+        run: |
+          pip install pillow
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
       - name: Generate today's carousel
         run: python generate_carousel.py
 
+      # Scheduled runs have no inputs, so they always take the full path.
       - name: Commit slides to repo
+        if: ${{ !startsWith(inputs.mode, 'reel') }}
         run: |
           git config user.name "ig-bot"
           git config user.email "bot@israelcharts.com"
@@ -37,8 +50,19 @@ jobs:
           done
 
       - name: Post carousel to Instagram
+        if: ${{ !startsWith(inputs.mode, 'reel') }}
         env:
           IG_USER_ID:      ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           IMAGE_BASE_URL: https://raw.githubusercontent.com/${{ github.repository }}/main/output
         run: python post_carousel.py
+
+      # After the carousel, so a problem with the Reel can never hold it back.
+      - name: Generate Reel
+        run: python generate_reel.py
+
+      - name: Post Reel to Instagram
+        env:
+          IG_USER_ID:      ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+        run: python post_reel.py ${{ inputs.mode == 'reel-check' && '--check' || '' }}

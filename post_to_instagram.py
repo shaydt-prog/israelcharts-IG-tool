@@ -15,7 +15,7 @@ raw.githubusercontent.com URL.
 import os, sys, time, json
 import urllib.request, urllib.parse
 
-GRAPH = "https://graph.facebook.com/v21.0"
+GRAPH = "https://graph.facebook.com/v26.0"
 
 def api(path, params, method="POST"):
     url = f"{GRAPH}/{path}"

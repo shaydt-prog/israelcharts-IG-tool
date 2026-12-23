@@ -25,7 +25,7 @@ Auto-generates and posts a daily **"On This Day in Israeli Chart History"** imag
    - Then query: `{page-id}?fields=instagram_business_account` → copy the `instagram_business_account.id`. That's `IG_USER_ID`.
 5. Make the token **long-lived** (60 days):
    ```
-   https://graph.facebook.com/v21.0/oauth/access_token?grant_type=fb_exchange_token&client_id={app-id}&client_secret={app-secret}&fb_exchange_token={short-token}
+   https://graph.facebook.com/v26.0/oauth/access_token?grant_type=fb_exchange_token&client_id={app-id}&client_secret={app-secret}&fb_exchange_token={short-token}
    ```
    Copy the returned token. That's `IG_ACCESS_TOKEN`.
    > Tokens expire after 60 days. Refresh with the same URL, or add the refresh call as another Action.
@@ -65,11 +65,17 @@ Test locally:
 python generate_carousel.py 12-25
 ```
 
-### ⚠️ About adding music to posts
-The Instagram **Graph API does not support adding music** to feed posts or carousels — music stickers are only available when posting manually through the IG app. This is a Meta platform limitation, not a missing feature in this tool. Options:
+## 🎬 Daily Reel with music
 
-1. **Fully automatic, no music** (current setup) — zero effort
-2. **Semi-auto**: let the bot generate the slides + caption, get them from the repo, and post manually via the IG app in ~2 min — then you can add trending audio, which also boosts reach
-3. **Reels with baked-in audio** is technically possible via API but embedding commercial music in the video file itself risks copyright strikes (IG's music licensing only covers audio added through the app)
+Instagram's API can't add music to carousels, but since June 2026 it can add it to **Reels** ([Audio API](https://developers.facebook.com/documentation/instagram-platform/content-publishing/audio-api)). So after the carousel, the daily run also posts a ~20 second Reel:
+- `generate_reel.py` turns the day's slides into a vertical video (needs `ffmpeg`). It uses whatever slides are in `output/`, so design changes carry over.
+- `post_reel.py` picks a royalty-free track from Instagram's catalogue, a different one each day, and publishes the Reel with it.
 
-**Recommendation:** run auto-posting daily, and once a week do one manual post with trending audio for the algorithm boost.
+The original chart songs are not available this way. To use one, post by hand in the Instagram app.
+
+**Music style:** set `REEL_MUSIC_QUERY` in the workflow's "Post Reel" step (default: `retro`).
+
+**Running it by hand:** Actions → Daily Instagram Carousel → Run workflow, then pick a mode:
+- `all` — carousel and Reel, same as the daily run
+- `reel-only` — just the Reel, for example after a failed one
+- `reel-check` — tests the Reel with Instagram without publishing anything

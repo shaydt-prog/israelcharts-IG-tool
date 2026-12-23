@@ -70,7 +70,7 @@ def get_artwork(artist, title):
     return None
 
 # ── Slide 1: Teaser ─────────────────────────────────────────
-def make_teaser(md_label, n_facts, first_year, last_year):
+def make_teaser(md_label, n_facts, first_year, last_year, swipe=True):
     img = Image.new("RGB", (W, H), NAVY)
     d = gradient_bg(img)
     d.rectangle([0,0,W,14], fill=RED)
@@ -92,7 +92,8 @@ def make_teaser(md_label, n_facts, first_year, last_year):
     d.text((W//2, y+175), f"ON {md_label.upper()}?", font=font(58, True), fill=WHITE, anchor="mm")
 
     d.text((W//2, y+290), f"{n_facts} answers from {first_year}–{last_year} inside", font=font(32), fill=GREY, anchor="mm")
-    d.text((W//2, y+360), "SWIPE →", font=font(44, True), fill=GOLD, anchor="mm")
+    if swipe:
+        d.text((W//2, y+360), "SWIPE →", font=font(44, True), fill=GOLD, anchor="mm")
 
     d.rectangle([0, H-90, W, H], fill=RED)
     d.text((70, H-45), SITE, font=font(34, True), fill=WHITE, anchor="lm")
@@ -228,6 +229,9 @@ def generate(md=None):
     p = os.path.join(outdir, "slide_1.jpg")
     teaser.save(p, "JPEG", quality=92); paths.append(p)
     print(f"✅ slide_1.jpg (teaser)")
+    # Same teaser without "SWIPE", used as the opening of the Reel.
+    make_teaser(md_label, len(facts), min(years), max(years), swipe=False).save(
+        os.path.join(outdir, "reel_cover.jpg"), "JPEG", quality=92)
 
     # Slides 2..N: facts with album art
     total = len(facts)
