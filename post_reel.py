@@ -36,6 +36,11 @@ def words(text):
     return [w for w in re.sub(r"['’`]", "", text).replace("&", " and ").split() for w in re.findall(r"\w+", w)]
 
 
+def plain(title):
+    """The whole title, brackets included, as comparable words."""
+    return words(re.sub(r"[()\[\]]", " ", title))
+
+
 def is_song(track, title, artist):
     """Same title by the same artist, so covers and karaoke versions don't count."""
     skip = {"the", "and", "feat", "ft"}
@@ -45,11 +50,16 @@ def is_song(track, title, artist):
 
 
 def find_song(ig_user, token, title, artist, min_ms):
+    """The song's track, preferring the original over versions with something
+    added to the title, such as "(Magical Christmas Mix)"."""
+    other_version = None
     for query in (f"{title} {artist}", title):
         for track in find_tracks(ig_user, token, query, min_ms):
             if is_song(track, title, artist):
-                return track
-    return None
+                if plain(track["title"]) == plain(title):
+                    return track
+                other_version = other_version or track
+    return other_version
 
 
 def find_tracks(ig_user, token, query, min_ms):
